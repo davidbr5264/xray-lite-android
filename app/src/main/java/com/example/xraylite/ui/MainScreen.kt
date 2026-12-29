@@ -151,7 +151,8 @@ fun MainScreen(
 
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
-                    Text(nodeSummary(config), style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                    val summary = remember(config) { nodeSummary(config) }
+                    Text(summary, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = ::pasteNode) { Text("Paste from clipboard") }
                         TextButton(onClick = { draft = config }) { Text("Edit") }

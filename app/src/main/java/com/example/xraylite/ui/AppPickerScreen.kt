@@ -105,7 +105,9 @@ fun AppPickerScreen(onClose: (changed: Boolean) -> Unit) {
             if (list == null) {
                 Text("Loading apps…", Modifier.padding(vertical = 16.dp))
             } else {
-                val shown = list.filter { it.label.contains(search, ignoreCase = true) }
+                val shown = remember(list, search) {
+                    list.filter { it.label.contains(search, ignoreCase = true) }
+                }
                 LazyColumn(Modifier.weight(1f)) {
                     items(shown, key = { it.packageName }) { app ->
                         val checked = app.packageName in selected

@@ -40,7 +40,9 @@ class XrayVpnService : VpnService() {
     companion object {
         const val ACTION_START = "com.example.xraylite.START"
         const val ACTION_STOP = "com.example.xraylite.STOP"
-        const val MTU = 1500
+        // Fewer, larger packets through the TUN cost less CPU per byte. This is the local link
+        // only, and a full packet still fits one of Xray's 8 KB buffers.
+        const val MTU = 8000
         private const val CHANNEL_ID = "xraylite_vpn"
         private const val NOTIFICATION_ID = 1
         private const val TAG = "XrayVpnService"
