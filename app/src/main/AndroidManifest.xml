@@ -5,8 +5,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
+
     <application
         android:allowBackup="false"
+        android:usesCleartextTraffic="false"
         android:label="XrayLite"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
@@ -32,7 +35,7 @@
                 android:value="VPN tunnel service powered by Xray-core" />
             <meta-data
                 android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
-                android:value="false" />
+                android:value="true" />
         </service>
     </application>
 </manifest>

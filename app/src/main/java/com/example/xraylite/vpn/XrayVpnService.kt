@@ -8,6 +8,8 @@ import android.content.Intent
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import com.example.xraylite.config.SecureStore
+import com.example.xraylite.config.XrayConfigBuilder
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import libv2ray.CoreCallbackHandler
@@ -19,7 +21,8 @@ sealed interface VpnState {
     data object Disconnected : VpnState
     data object Connecting : VpnState
     data object Connected : VpnState
-    data class Failed(val reason: String) : VpnState
+    /** [blocking] means the tunnel is still up with nothing reading it, so traffic is dropped. */
+    data class Failed(val reason: String, val blocking: Boolean) : VpnState
 }
 
 class XrayVpnService : VpnService() {
@@ -34,7 +37,6 @@ class XrayVpnService : VpnService() {
     companion object {
         const val ACTION_START = "com.example.xraylite.START"
         const val ACTION_STOP = "com.example.xraylite.STOP"
-        const val EXTRA_CONFIG_JSON = "config_json"
         const val MTU = 1400
         private const val CHANNEL_ID = "xraylite_vpn"
         private const val NOTIFICATION_ID = 1
@@ -45,36 +47,24 @@ class XrayVpnService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val config = intent?.getStringExtra(EXTRA_CONFIG_JSON)
-        if (intent?.action == ACTION_START && config != null) {
-            // Must be called promptly after startForegroundService().
-            startForeground(NOTIFICATION_ID, buildNotification("Connecting"))
-            mutableState.value = VpnState.Connecting
-            worker.execute { startTunnel(config, startId) }
-        } else {
-            worker.execute { shutDown(VpnState.Disconnected, startId) }
+        if (intent?.action == ACTION_STOP) {
+            worker.execute { shutDown(startId) }
+            return START_NOT_STICKY
         }
-        // The config is not persisted by the service, so a restart could not reconnect.
-        return START_NOT_STICKY
+        // Our Connect button, an Always-on VPN start, or a restart after the system killed us.
+        startForeground(NOTIFICATION_ID, buildNotification("Connecting"))
+        mutableState.value = VpnState.Connecting
+        worker.execute { startTunnel() }
+        return START_STICKY
     }
 
-    private fun startTunnel(configJson: String, startId: Int) {
-        closeTunnel()
+    private fun startTunnel() {
+        // Traffic is dropped, not leaked, while no core is reading the old tunnel.
+        stopCore()
         try {
-            val pfd = Builder()
-                .setSession("XrayLite")
-                .setMtu(MTU)
-                .addAddress("172.19.0.1", 30)
-                .addRoute("0.0.0.0", 0)
-                // Route IPv6 too, otherwise it bypasses the VPN.
-                .addAddress("fdfe:dcba:9876::1", 126)
-                .addRoute("::", 0)
-                .addDnsServer("1.1.1.1")
-                .addDnsServer("8.8.8.8")
-                // Keeps Xray's own connections out of the tunnel.
-                .addDisallowedApplication(packageName)
-                .establish() ?: error("VPN permission is not granted")
-            tunInterface = pfd
+            establishTunnel()
+            val outbound = XrayConfigBuilder.extractOutbound(SecureStore.load(this))
+            val config = XrayConfigBuilder.build(outbound, MTU)
 
             val controller = Libv2ray.newCoreController(object : CoreCallbackHandler {
                 override fun startup(): Long = 0L
@@ -82,31 +72,62 @@ class XrayVpnService : VpnService() {
                 override fun onEmitStatus(status: Long, msg: String?): Long = 0L
             })
             coreController = controller
-            // Xray duplicates the descriptor; this service still owns and closes pfd.
-            controller.startLoop(configJson, pfd.fd)
+            // Xray duplicates the descriptor; this service still owns and closes it.
+            controller.startLoop(config, checkNotNull(tunInterface).fd)
 
             mutableState.value = VpnState.Connected
-            getSystemService(NotificationManager::class.java)
-                .notify(NOTIFICATION_ID, buildNotification("Connected"))
+            notify("Connected")
         } catch (e: Exception) {
             Log.e(TAG, "Could not start tunnel", e)
-            shutDown(VpnState.Failed(e.message ?: e.javaClass.simpleName), startId)
+            stopCore()
+            // Kill switch: keep the tunnel until the user disconnects.
+            val blocking = tunInterface != null
+            mutableState.value = VpnState.Failed(e.message ?: e.javaClass.simpleName, blocking)
+            notify(if (blocking) "Failed: traffic is blocked" else "Failed")
         }
     }
 
-    private fun closeTunnel() {
+    private fun establishTunnel() {
+        val next = Builder()
+            .setSession("XrayLite")
+            .setMtu(MTU)
+            .addAddress("172.19.0.1", 30)
+            .addRoute("0.0.0.0", 0)
+            // Route IPv6 too, otherwise it bypasses the VPN.
+            .addAddress("fdfe:dcba:9876::1", 126)
+            .addRoute("::", 0)
+            .addDnsServer("1.1.1.1")
+            .addDnsServer("8.8.8.8")
+            // Keeps Xray's own connections out of the tunnel.
+            .addDisallowedApplication(packageName)
+            .establish() ?: error("VPN permission is not granted")
+        // Close the old tunnel only once the new one is up, so there is no gap.
+        runCatching { tunInterface?.close() }
+        tunInterface = next
+    }
+
+    private fun stopCore() {
         runCatching { coreController?.stopLoop() }
             .onFailure { Log.w(TAG, "Core did not stop cleanly", it) }
         coreController = null
+    }
+
+    private fun closeTunnel() {
+        stopCore()
         runCatching { tunInterface?.close() }
         tunInterface = null
     }
 
-    private fun shutDown(finalState: VpnState, startId: Int) {
+    private fun shutDown(startId: Int) {
         closeTunnel()
-        mutableState.value = finalState
+        mutableState.value = VpnState.Disconnected
         // A newer start request keeps the service (and its notification) alive.
         if (stopSelfResult(startId)) stopForeground(STOP_FOREGROUND_REMOVE)
+    }
+
+    private fun notify(text: String) {
+        getSystemService(NotificationManager::class.java)
+            .notify(NOTIFICATION_ID, buildNotification(text))
     }
 
     override fun onRevoke() {
@@ -117,7 +138,7 @@ class XrayVpnService : VpnService() {
     override fun onDestroy() {
         worker.execute {
             closeTunnel()
-            if (mutableState.value !is VpnState.Failed) mutableState.value = VpnState.Disconnected
+            mutableState.value = VpnState.Disconnected
         }
         worker.shutdown()
         super.onDestroy()

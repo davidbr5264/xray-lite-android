@@ -7,6 +7,16 @@ Lightweight Android VPN client powered by Xray-core's native TUN inbound (`2dust
 2. Go to **Actions → Build XrayLite APK** to build the split APKs (`arm64-v8a` and `armeabi-v7a`).
 3. Or push a version tag (e.g. `git tag v1.0.1 && git push origin v1.0.1`) to publish a signed GitHub Release.
 
+## Import a node
+Copy a `vless://`, `vmess://`, `trojan://` or `ss://` link (or Xray JSON), then tap **Import node from clipboard**. It replaces the current config. With several links, only the first is imported.
+
+## Security
+- Traffic is blocked if the core fails to start. For protection across reboots and app crashes, enable **Always-on VPN** and **Block connections without VPN** in Android settings.
+- No direct outbound: LAN addresses are unreachable while connected.
+- DNS uses HTTPS through the proxy.
+- Plaintext and weak-cipher nodes are rejected; TLS nodes require TLS 1.3.
+- The config is encrypted with an Android Keystore key.
+
 ## Version
 Set `appVersionName` in `gradle.properties` (`major.minor.patch`, minor and patch 0-99). Tag builds take the version from the tag. `versionCode` is derived from it, so each release must be higher than the last.
 
@@ -21,6 +31,5 @@ Back up the keystore. Without it you cannot ship updates to installed copies.
 ## Notes
 - `libv2ray.aar` is downloaded automatically during CI from `2dust/AndroidLibXrayLite` releases (`XRAY_LITE_TAG`).
 - Geo databases are left out of the APK. Remove `ignoreAssetsPattern` if you add `geoip:`/`geosite:` rules.
-- The pasted config is saved in app-private storage.
 - Loop prevention is handled via `VpnService.Builder.addDisallowedApplication(packageName)`.
 - If `CoreCallbackHandler` signatures differ in a newer `libv2ray.aar`, adjust `XrayVpnService.kt` accordingly.
