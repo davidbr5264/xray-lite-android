@@ -6,8 +6,11 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.VpnService
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import com.example.xraylite.config.AppMode
+import com.example.xraylite.config.AppPrefs
 import com.example.xraylite.config.SecureStore
 import com.example.xraylite.config.XrayConfigBuilder
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,7 +40,7 @@ class XrayVpnService : VpnService() {
     companion object {
         const val ACTION_START = "com.example.xraylite.START"
         const val ACTION_STOP = "com.example.xraylite.STOP"
-        const val MTU = 1400
+        const val MTU = 1500
         private const val CHANNEL_ID = "xraylite_vpn"
         private const val NOTIFICATION_ID = 1
         private const val TAG = "XrayVpnService"
@@ -64,7 +67,7 @@ class XrayVpnService : VpnService() {
         try {
             establishTunnel()
             val outbound = XrayConfigBuilder.extractOutbound(SecureStore.load(this))
-            val config = XrayConfigBuilder.build(outbound, MTU)
+            val config = XrayConfigBuilder.build(outbound, MTU, AppPrefs.lanBypass(this))
 
             val controller = Libv2ray.newCoreController(object : CoreCallbackHandler {
                 override fun startup(): Long = 0L
@@ -88,7 +91,7 @@ class XrayVpnService : VpnService() {
     }
 
     private fun establishTunnel() {
-        val next = Builder()
+        val builder = Builder()
             .setSession("XrayLite")
             .setMtu(MTU)
             .addAddress("172.19.0.1", 30)
@@ -98,12 +101,30 @@ class XrayVpnService : VpnService() {
             .addRoute("::", 0)
             .addDnsServer("1.1.1.1")
             .addDnsServer("8.8.8.8")
-            // Keeps Xray's own connections out of the tunnel.
-            .addDisallowedApplication(packageName)
-            .establish() ?: error("VPN permission is not granted")
+        applyAppFilter(builder)
+        // Apps keep treating Wi-Fi as unmetered while connected.
+        if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false)
+        val next = builder.establish() ?: error("VPN permission is not granted")
         // Close the old tunnel only once the new one is up, so there is no gap.
         runCatching { tunInterface?.close() }
         tunInterface = next
+    }
+
+    /** Xray's own connections must always stay outside the tunnel. */
+    private fun applyAppFilter(builder: Builder) {
+        val mode = AppPrefs.appMode(this)
+        val selected = AppPrefs.selectedApps(this) - packageName
+        if (mode == AppMode.ONLY_SELECTED) {
+            // Uninstalled apps are skipped.
+            val added = selected.count { runCatching { builder.addAllowedApplication(it) }.isSuccess }
+            // With nothing added, Android would tunnel every app, including this one.
+            check(added > 0) { "Per-app proxy: select at least one app" }
+        } else {
+            builder.addDisallowedApplication(packageName)
+            if (mode == AppMode.EXCEPT_SELECTED) {
+                selected.forEach { runCatching { builder.addDisallowedApplication(it) } }
+            }
+        }
     }
 
     private fun stopCore() {

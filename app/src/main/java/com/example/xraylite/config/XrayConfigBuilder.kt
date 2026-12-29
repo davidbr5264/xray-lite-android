@@ -25,8 +25,13 @@ object XrayConfigBuilder {
      * Wraps a single outbound JSONObject (e.g. vless, vmess, trojan, shadowsocks)
      * into a minimal Xray config using the native TUN inbound (libv2ray passes it the TUN fd).
      */
-    fun build(proxyOutbound: JSONObject, mtu: Int = 1400): String {
+    fun build(proxyOutbound: JSONObject, mtu: Int = 1400, bypassLan: Boolean = false): String {
         val proxy = SecurityPolicy.harden(proxyOutbound).put("tag", "proxy")
+
+        val local = arrayOf<Any>(
+            "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8",
+            "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10"
+        )
 
         val tun = JSONObject()
             .put("tag", "tun-in")
@@ -34,9 +39,11 @@ object XrayConfigBuilder {
             .put("settings", JSONObject().put("name", "xray0").put("MTU", mtu))
             .put("sniffing", JSONObject()
                 .put("enabled", true)
-                .put("destOverride", array("http", "tls", "quic")))
+                .put("destOverride", array("http", "tls", "quic"))
+                // A sniffed domain must not replace a LAN address.
+                .put("ipsExcluded", array(*local)))
 
-        // There is deliberately no "freedom" outbound: nothing can leave unproxied.
+        // A direct ("freedom") outbound exists only when local bypass is on.
         val outbounds = array(
             proxy,
             JSONObject().put("tag", "dns-out").put("protocol", "dns"),
@@ -53,11 +60,11 @@ object XrayConfigBuilder {
             rule("dns-out").put("inboundTag", array("tun-in")).put("port", "53"),
             // Android Private DNS probes (DoT), so that DNS stays on port 53.
             rule("block").put("port", "853"),
-            rule("block").put("ip", array(
-                "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8",
-                "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10"
-            ))
+            rule(if (bypassLan) "direct" else "block").put("ip", array(*local))
         )
+        if (bypassLan) {
+            outbounds.put(JSONObject().put("tag", "direct").put("protocol", "freedom"))
+        }
 
         val root = JSONObject()
             .put("log", JSONObject().put("loglevel", "warning").put("access", "none"))
