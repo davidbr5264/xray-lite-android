@@ -13,8 +13,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import com.example.xraylite.config.SecureStore
 import com.example.xraylite.ui.MainScreen
 import com.example.xraylite.ui.XrayTheme
+import com.example.xraylite.vpn.VpnStatus
 import com.example.xraylite.vpn.XrayVpnService
 
 class MainActivity : ComponentActivity() {
@@ -32,6 +34,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        SecureStore.migrate(this)
         // No screenshots or recordings of credentials, and no taps through overlays.
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         window.decorView.filterTouchesWhenObscured = true
@@ -54,6 +57,17 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    // Follow the VPN process's state only while on screen.
+    override fun onStart() {
+        super.onStart()
+        VpnStatus.bind(this)
+    }
+
+    override fun onStop() {
+        VpnStatus.unbind(this)
+        super.onStop()
     }
 
     private fun clipboardText(): String =

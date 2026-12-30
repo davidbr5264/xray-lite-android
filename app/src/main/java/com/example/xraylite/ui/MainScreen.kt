@@ -44,6 +44,7 @@ import com.example.xraylite.config.SecureStore
 import com.example.xraylite.config.SecurityPolicy
 import com.example.xraylite.config.XrayConfigBuilder
 import com.example.xraylite.vpn.VpnState
+import com.example.xraylite.vpn.VpnStatus
 import com.example.xraylite.vpn.XrayVpnService
 
 @Composable
@@ -55,7 +56,7 @@ fun MainScreen(
     openVpnSettings: () -> Unit
 ) {
     val context = LocalContext.current
-    val state by XrayVpnService.state.collectAsState()
+    val state by VpnStatus.state.collectAsState()
 
     // Holds credentials, so it is deliberately not in the saved instance state.
     var config by remember { mutableStateOf(SecureStore.load(context)) }
@@ -144,7 +145,7 @@ fun MainScreen(
 
             Spacer(Modifier.weight(1f))
 
-            val appMode = AppPrefs.appMode(context)
+            val appMode = remember { AppPrefs.appMode(context) }
             if (appMode != AppMode.ALL) {
                 Text("Per-app: ${appMode.label.lowercase()}", style = MaterialTheme.typography.bodySmall)
             }

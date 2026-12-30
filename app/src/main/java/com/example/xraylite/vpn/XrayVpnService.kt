@@ -7,14 +7,24 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
 import android.os.ParcelFileDescriptor
+import android.os.RemoteException
 import android.util.Log
 import com.example.xraylite.config.AppMode
 import com.example.xraylite.config.AppPrefs
 import com.example.xraylite.config.SecureStore
 import com.example.xraylite.config.XrayConfigBuilder
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import libv2ray.CoreCallbackHandler
 import libv2ray.CoreController
 import libv2ray.Libv2ray
@@ -26,6 +36,29 @@ sealed interface VpnState {
     data object Connected : VpnState
     /** [blocking] means the tunnel is still up with nothing reading it, so traffic is dropped. */
     data class Failed(val reason: String, val blocking: Boolean) : VpnState
+
+    /** For sending between the VPN and UI processes. */
+    fun toMessage(): Message = Message.obtain().also {
+        it.what = when (this) {
+            Disconnected -> 0
+            Connecting -> 1
+            Connected -> 2
+            is Failed -> 3
+        }
+        if (this is Failed) {
+            it.arg1 = if (blocking) 1 else 0
+            it.data = Bundle().apply { putString("reason", reason) }
+        }
+    }
+
+    companion object {
+        fun from(message: Message): VpnState = when (message.what) {
+            1 -> Connecting
+            2 -> Connected
+            3 -> Failed(message.data.getString("reason").orEmpty(), message.arg1 == 1)
+            else -> Disconnected
+        }
+    }
 }
 
 class XrayVpnService : VpnService() {
@@ -37,9 +70,19 @@ class XrayVpnService : VpnService() {
     private var tunInterface: ParcelFileDescriptor? = null
     private var coreController: CoreController? = null
 
+    // The UI process, while it is on screen. Only touched on the main thread.
+    private var observer: Messenger? = null
+    private val mainScope = MainScope()
+    private val registrations = Messenger(Handler(Looper.getMainLooper()) {
+        observer = it.replyTo
+        send(mutableState.value)
+        true
+    })
+
     companion object {
         const val ACTION_START = "com.example.xraylite.START"
         const val ACTION_STOP = "com.example.xraylite.STOP"
+        const val ACTION_OBSERVE = "com.example.xraylite.OBSERVE"
         // Fewer, larger packets through the TUN cost less CPU per byte. This is the local link
         // only, and a full packet still fits one of Xray's 8 KB buffers.
         const val MTU = 8000
@@ -49,6 +92,28 @@ class XrayVpnService : VpnService() {
 
         private val mutableState = MutableStateFlow<VpnState>(VpnState.Disconnected)
         val state: StateFlow<VpnState> = mutableState
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        mainScope.launch { mutableState.collect { send(it) } }
+    }
+
+    override fun onBind(intent: Intent): IBinder? =
+        // Anything else is the system binding to the VpnService.
+        if (intent.action == ACTION_OBSERVE) registrations.binder else super.onBind(intent)
+
+    override fun onUnbind(intent: Intent): Boolean {
+        if (intent.action == ACTION_OBSERVE) observer = null
+        return false
+    }
+
+    private fun send(state: VpnState) {
+        try {
+            observer?.send(state.toMessage())
+        } catch (e: RemoteException) {
+            observer = null
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -154,11 +219,18 @@ class XrayVpnService : VpnService() {
     }
 
     override fun onRevoke() {
-        // Another VPN took over, or the user revoked permission.
+        // Another VPN took over, or the user revoked permission. Close here: while the UI
+        // is bound, stopSelf() alone does not destroy the service.
+        worker.execute {
+            closeTunnel()
+            mutableState.value = VpnState.Disconnected
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
+        mainScope.cancel()
         worker.execute {
             closeTunnel()
             mutableState.value = VpnState.Disconnected

@@ -13,7 +13,6 @@ import javax.crypto.spec.GCMParameterSpec
 /** Keeps the node config encrypted with a key that never leaves the Android Keystore. */
 object SecureStore {
     private const val ALIAS = "xraylite_config"
-    private const val PREFS = "xraylite"
     private const val KEY = "outbound_encrypted"
     private const val OLD_PLAINTEXT_KEY = "outbound"
     private const val IV_BYTES = 12
@@ -22,20 +21,23 @@ object SecureStore {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val data = cipher.iv + cipher.doFinal(text.toByteArray())
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY, Base64.encodeToString(data, Base64.NO_WRAP))
-            .remove(OLD_PLAINTEXT_KEY)
-            .apply()
+        SettingsFile.update(context) {
+            put(KEY, Base64.encodeToString(data, Base64.NO_WRAP))
+            remove(OLD_PLAINTEXT_KEY)
+        }
+    }
+
+    /** Encrypts a config saved in plaintext by an earlier version. UI process only. */
+    fun migrate(context: Context) {
+        val old = SettingsFile.read(context).optString(OLD_PLAINTEXT_KEY)
+        if (old.isNotEmpty()) save(context, old)
     }
 
     fun load(context: Context): String {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        // Encrypt a config saved by an earlier version.
-        prefs.getString(OLD_PLAINTEXT_KEY, null)?.let {
-            save(context, it)
-            return it
-        }
-        val stored = prefs.getString(KEY, null) ?: return ""
+        val settings = SettingsFile.read(context)
+        val plaintext = settings.optString(OLD_PLAINTEXT_KEY)
+        if (plaintext.isNotEmpty()) return plaintext
+        val stored = settings.optString(KEY).ifEmpty { return "" }
         return runCatching {
             val data = Base64.decode(stored, Base64.NO_WRAP)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
