@@ -134,7 +134,8 @@ class XrayVpnService : VpnService() {
         try {
             establishTunnel()
             val outbound = XrayConfigBuilder.extractOutbound(SecureStore.load(this))
-            val config = XrayConfigBuilder.build(outbound, MTU, AppPrefs.lanBypass(this))
+            val share = AppPrefs.lanShare(this)
+            val config = XrayConfigBuilder.build(outbound, MTU, AppPrefs.lanBypass(this), share)
 
             val controller = Libv2ray.newCoreController(object : CoreCallbackHandler {
                 override fun startup(): Long = 0L
@@ -146,7 +147,7 @@ class XrayVpnService : VpnService() {
             controller.startLoop(config, checkNotNull(tunInterface).fd)
 
             mutableState.value = VpnState.Connected
-            notify("Connected")
+            notify(if (share == null) "Connected" else "Connected · sharing on LAN")
         } catch (e: Exception) {
             Log.e(TAG, "Could not start tunnel", e)
             stopCore()

@@ -73,7 +73,9 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = true
+            // Libraries stay uncompressed and load straight from the APK, so they are not
+            // stored a second time on the device. The download is larger.
+            useLegacyPackaging = false
         }
         resources {
             excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "DebugProbesKt.bin", "kotlin-tooling-metadata.json")
