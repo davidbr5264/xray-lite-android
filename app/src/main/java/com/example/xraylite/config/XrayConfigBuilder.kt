@@ -59,6 +59,9 @@ object XrayConfigBuilder {
         val dns = JSONObject()
             .put("tag", "dns-internal")
             .put("servers", array("https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"))
+            // Answer from an expired entry (up to an hour old) at once, and refresh it behind.
+            .put("serveStale", true)
+            .put("serveExpiredTTL", 3600)
 
         val rules = array(rule("proxy").put("inboundTag", array("dns-internal")))
         if (share != null) {
