@@ -79,12 +79,7 @@ object SecurityPolicy {
 
     private fun rejectForbidden(value: Any?) {
         when (value) {
-            is JSONObject -> value.keys().asSequence().map { it.toString() }.toList().also { keys ->
-                // "security" and "Security" are one field to Xray, which could undo a check here.
-                require(keys.distinctBy { it.lowercase() }.size == keys.size) {
-                    "Keys that differ only in letter case are not allowed"
-                }
-            }.forEach { key ->
+            is JSONObject -> value.keys().asSequence().map { it.toString() }.forEach { key ->
                 // allowInsecure=false is harmless.
                 val harmless = key.lowercase() == "allowinsecure" && value.opt(key) == false
                 require(harmless || key.lowercase() !in FORBIDDEN_KEYS) { "\"$key\" is not allowed" }

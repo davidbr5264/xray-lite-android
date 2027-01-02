@@ -66,19 +66,22 @@ android {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "armeabi-v7a")
+            // -Pxraylite.abi=... or gradle.properties narrows the build to one architecture.
+            val abi = providers.gradleProperty("xraylite.abi").orNull
+            include(*(abi?.let { arrayOf(it) } ?: arrayOf("arm64-v8a", "armeabi-v7a")))
             isUniversalApk = false
         }
     }
 
     packaging {
         jniLibs {
-            // Libraries stay uncompressed and load straight from the APK, so they are not
-            // stored a second time on the device. The download is larger.
-            useLegacyPackaging = false
+            // Compressed for a much smaller APK, at the cost of an extracted copy on the device.
+            useLegacyPackaging = true
         }
         resources {
-            excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "DebugProbesKt.bin", "kotlin-tooling-metadata.json")
+            excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "DebugProbesKt.bin", "kotlin-tooling-metadata.json",
+                // Metadata only read by Kotlin reflection and tooling, which the app does not use.
+                "kotlin/**", "META-INF/*.version", "META-INF/*.kotlin_module")
         }
     }
 

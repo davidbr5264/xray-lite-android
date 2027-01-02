@@ -66,7 +66,6 @@ fun MainScreen(
     var message by rememberSaveable { mutableStateOf<String?>(null) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var draft by remember { mutableStateOf<String?>(null) }
-    var draftError by remember { mutableStateOf<String?>(null) }
     var showApps by rememberSaveable { mutableStateOf(false) }
 
     val failed = state as? VpnState.Failed
@@ -159,7 +158,7 @@ fun MainScreen(
                     Text(summary, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = ::pasteNode) { Text("Paste from clipboard") }
-                        TextButton(onClick = { draft = config; draftError = null }) { Text("Edit") }
+                        TextButton(onClick = { draft = config }) { Text("Edit") }
                     }
                 }
             }
@@ -173,9 +172,7 @@ fun MainScreen(
             text = {
                 OutlinedTextField(
                     value = text,
-                    onValueChange = { draft = it; draftError = null },
-                    isError = draftError != null,
-                    supportingText = draftError?.let { error -> { Text(error) } },
+                    onValueChange = { draft = it },
                     keyboardOptions = KeyboardOptions(
                         autoCorrectEnabled = false,
                         keyboardType = KeyboardType.Password
@@ -187,8 +184,7 @@ fun MainScreen(
                 TextButton(onClick = {
                     check(text)
                         .onSuccess { saveConfig(text); draft = null }
-                        // The dialog stays open, so a typo does not cost the whole edit.
-                        .onFailure { draftError = it.message }
+                        .onFailure { message = it.message; draft = null }
                 }) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { draft = null }) { Text("Cancel") } }
