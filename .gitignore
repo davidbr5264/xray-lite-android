@@ -9,6 +9,7 @@
 .cxx
 app/libs/*.aar
 app/build/
+core/build/
 
 # Signing secrets: never commit
 *.jks

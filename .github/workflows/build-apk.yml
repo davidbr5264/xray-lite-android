@@ -9,6 +9,11 @@ on:
 permissions:
   contents: write
 
+# A newer push replaces a branch build that is still running.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -22,14 +27,26 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Download AndroidLibXrayLite AAR
-        env:
-          XRAY_LITE_TAG: v26.12.22
-          XRAY_LITE_SHA256: 6dd2e2a0d7a07713790b96109020667594db920153c5a0e924a7dbfa166330e0
+      # The core only changes with files in core/, so most runs reuse it.
+      - name: Restore core
+        id: core
+        uses: actions/cache@v4
+        with:
+          path: app/libs/xcore.aar
+          key: xcore-${{ hashFiles('core/**') }}
+
+      - name: Set up Go
+        if: steps.core.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: core/go.mod
+
+      - name: Build core
+        if: steps.core.outputs.cache-hit != 'true'
         run: |
-          mkdir -p app/libs
-          curl -fL "https://github.com/2dust/AndroidLibXrayLite/releases/download/${XRAY_LITE_TAG}/libv2ray.aar"             -o app/libs/libv2ray.aar
-          echo "${XRAY_LITE_SHA256}  app/libs/libv2ray.aar" | sha256sum -c -
+          "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager --install "ndk;29.0.14206865"
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865" bash core/build.sh
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -69,19 +86,31 @@ jobs:
             "$apksigner" verify --print-certs "$apk"
           done
 
+      - name: Report APK sizes
+        run: |
+          echo "| APK | Size (MB) |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+          for apk in app/build/outputs/apk/release/*.apk; do
+            echo "| $(basename "$apk") | $(awk -v b="$(stat -c %s "$apk")" 'BEGIN { printf "%.1f", b / 1000000 }') |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
       - name: Upload arm64-v8a APK
         uses: actions/upload-artifact@v4
         with:
           name: XrayLite-arm64-v8a
-          path: app/build/outputs/apk/release/*arm64-v8a*.apk
-          if-no-files-found: ignore
+          path: app/build/outputs/apk/release/*-arm64-v8a-release.apk
+          if-no-files-found: error
+          # An APK is already compressed.
+          compression-level: 0
 
       - name: Upload armeabi-v7a APK
         uses: actions/upload-artifact@v4
         with:
           name: XrayLite-armeabi-v7a
-          path: app/build/outputs/apk/release/*armeabi-v7a*.apk
-          if-no-files-found: ignore
+          path: app/build/outputs/apk/release/*-armeabi-v7a-release.apk
+          if-no-files-found: error
+          # An APK is already compressed.
+          compression-level: 0
 
       - name: Upload R8 mapping
         uses: actions/upload-artifact@v4

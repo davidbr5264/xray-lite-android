@@ -1,3 +1,3 @@
--keep class libv2ray.** { *; }
+-keep class xcore.** { *; }
 -keep class go.** { *; }
 -dontwarn go.**

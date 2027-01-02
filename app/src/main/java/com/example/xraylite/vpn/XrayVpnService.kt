@@ -16,19 +16,19 @@ import android.os.Messenger
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.util.Log
+import com.example.xraylite.MainActivity
 import com.example.xraylite.config.AppMode
 import com.example.xraylite.config.AppPrefs
 import com.example.xraylite.config.SecureStore
-import com.example.xraylite.config.XrayConfigBuilder
+import com.example.xraylite.config.Node
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import libv2ray.CoreCallbackHandler
-import libv2ray.CoreController
-import libv2ray.Libv2ray
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import xcore.Xcore
 
 sealed interface VpnState {
     data object Disconnected : VpnState
@@ -66,9 +66,12 @@ class XrayVpnService : VpnService() {
     // Core start/stop blocks, so it runs off the main thread, one operation at a time.
     private val worker = Executors.newSingleThreadExecutor()
 
+    // Bumped on the main thread by every start, stop and teardown, so that queued work which
+    // a newer request has replaced is skipped.
+    private val generation = AtomicInteger()
+
     // Only touched on the worker thread.
     private var tunInterface: ParcelFileDescriptor? = null
-    private var coreController: CoreController? = null
 
     // The UI process, while it is on screen. Only touched on the main thread.
     private var observer: Messenger? = null
@@ -117,44 +120,39 @@ class XrayVpnService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val request = generation.incrementAndGet()
         if (intent?.action == ACTION_STOP) {
-            worker.execute { shutDown(startId) }
+            worker.execute { if (request == generation.get()) shutDown(startId) }
             return START_NOT_STICKY
         }
         // Our Connect button, an Always-on VPN start, or a restart after the system killed us.
         startForeground(NOTIFICATION_ID, buildNotification("Connecting"))
         mutableState.value = VpnState.Connecting
-        worker.execute { startTunnel() }
+        worker.execute { if (request == generation.get()) startTunnel(request) }
         return START_STICKY
     }
 
-    private fun startTunnel() {
+    private fun startTunnel(request: Int) {
+        mutableState.value = VpnState.Connecting
         // Traffic is dropped, not leaked, while no core is reading the old tunnel.
         stopCore()
         try {
             establishTunnel()
-            val outbound = XrayConfigBuilder.extractOutbound(SecureStore.load(this))
+            val outbound = Node.extractOutbound(SecureStore.load(this))
             val share = AppPrefs.lanShare(this)
-            val config = XrayConfigBuilder.build(outbound, MTU, AppPrefs.lanBypass(this), share)
-
-            val controller = Libv2ray.newCoreController(object : CoreCallbackHandler {
-                override fun startup(): Long = 0L
-                override fun shutdown(): Long = 0L
-                override fun onEmitStatus(status: Long, msg: String?): Long = 0L
-            })
-            coreController = controller
+            val params = Node.params(outbound, MTU, AppPrefs.lanBypass(this), share)
             // Xray duplicates the descriptor; this service still owns and closes it.
-            controller.startLoop(config, checkNotNull(tunInterface).fd)
+            Xcore.start(params, checkNotNull(tunInterface).fd)
 
             mutableState.value = VpnState.Connected
-            notify(if (share == null) "Connected" else "Connected · sharing on LAN")
+            notify(request, if (share == null) "Connected" else "Connected · sharing on LAN")
         } catch (e: Exception) {
             Log.e(TAG, "Could not start tunnel", e)
             stopCore()
             // Kill switch: keep the tunnel until the user disconnects.
             val blocking = tunInterface != null
             mutableState.value = VpnState.Failed(e.message ?: e.javaClass.simpleName, blocking)
-            notify(if (blocking) "Failed: traffic is blocked" else "Failed")
+            notify(request, if (blocking) "Failed: traffic is blocked" else "Failed")
         }
     }
 
@@ -196,9 +194,8 @@ class XrayVpnService : VpnService() {
     }
 
     private fun stopCore() {
-        runCatching { coreController?.stopLoop() }
+        runCatching { Xcore.stop() }
             .onFailure { Log.w(TAG, "Core did not stop cleanly", it) }
-        coreController = null
     }
 
     private fun closeTunnel() {
@@ -214,7 +211,9 @@ class XrayVpnService : VpnService() {
         if (stopSelfResult(startId)) stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
-    private fun notify(text: String) {
+    private fun notify(request: Int, text: String) {
+        // After a revoke or destroy, posting again would leave a notification nothing removes.
+        if (request != generation.get()) return
         getSystemService(NotificationManager::class.java)
             .notify(NOTIFICATION_ID, buildNotification(text))
     }
@@ -222,6 +221,7 @@ class XrayVpnService : VpnService() {
     override fun onRevoke() {
         // Another VPN took over, or the user revoked permission. Close here: while the UI
         // is bound, stopSelf() alone does not destroy the service.
+        generation.incrementAndGet()
         worker.execute {
             closeTunnel()
             mutableState.value = VpnState.Disconnected
@@ -232,6 +232,7 @@ class XrayVpnService : VpnService() {
 
     override fun onDestroy() {
         mainScope.cancel()
+        generation.incrementAndGet()
         worker.execute {
             closeTunnel()
             mutableState.value = VpnState.Disconnected
@@ -249,7 +250,11 @@ class XrayVpnService : VpnService() {
             Intent(this, XrayVpnService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE
         )
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+        )
         return Notification.Builder(this, CHANNEL_ID)
+            .setContentIntent(open)
             .setContentTitle("XrayLite")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_lock_lock)

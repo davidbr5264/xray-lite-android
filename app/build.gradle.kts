@@ -53,6 +53,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            vcsInfo.include = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -66,28 +67,24 @@ android {
         abi {
             isEnable = true
             reset()
-            // -Pxraylite.abi=... or gradle.properties narrows the build to one architecture.
-            val abi = providers.gradleProperty("xraylite.abi").orNull
-            include(*(abi?.let { arrayOf(it) } ?: arrayOf("arm64-v8a", "armeabi-v7a")))
+            include("arm64-v8a", "armeabi-v7a")
             isUniversalApk = false
         }
     }
 
     packaging {
         jniLibs {
-            // Compressed for a much smaller APK, at the cost of an extracted copy on the device.
+            // The Xray core is nearly the whole APK and compresses to about a third. Android
+            // unpacks it at install, so the download is smaller but the installed app is larger.
             useLegacyPackaging = true
         }
         resources {
-            excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "DebugProbesKt.bin", "kotlin-tooling-metadata.json",
-                // Metadata only read by Kotlin reflection and tooling, which the app does not use.
-                "kotlin/**", "META-INF/*.version", "META-INF/*.kotlin_module")
+            // Licence copies and Kotlin/library metadata that only reflection or tools read.
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}", "/META-INF/*.version", "/META-INF/*.kotlin_module",
+                "/kotlin/**", "DebugProbesKt.bin", "kotlin-tooling-metadata.json"
+            )
         }
-    }
-
-    // The geo databases in libv2ray.aar are unused: routing here has no geoip/geosite rules.
-    androidResources {
-        ignoreAssetsPattern = "!geoip.dat:!geosite.dat:!geoip-only-cn-private.dat"
     }
 
     dependenciesInfo {
@@ -124,7 +121,7 @@ androidComponents {
 }
 
 dependencies {
-    implementation(files("libs/libv2ray.aar"))
+    implementation(files("libs/xcore.aar"))
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))

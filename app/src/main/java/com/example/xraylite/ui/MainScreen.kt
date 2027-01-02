@@ -41,10 +41,9 @@ import androidx.compose.ui.unit.dp
 import com.example.xraylite.BuildConfig
 import com.example.xraylite.config.AppMode
 import com.example.xraylite.config.AppPrefs
+import com.example.xraylite.config.Node
 import com.example.xraylite.config.NodeImporter
 import com.example.xraylite.config.SecureStore
-import com.example.xraylite.config.SecurityPolicy
-import com.example.xraylite.config.XrayConfigBuilder
 import com.example.xraylite.vpn.VpnState
 import com.example.xraylite.vpn.VpnStatus
 import com.example.xraylite.vpn.XrayVpnService
@@ -66,13 +65,14 @@ fun MainScreen(
     var message by rememberSaveable { mutableStateOf<String?>(null) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var draft by remember { mutableStateOf<String?>(null) }
+    var draftError by remember { mutableStateOf<String?>(null) }
     var showApps by rememberSaveable { mutableStateOf(false) }
 
     val failed = state as? VpnState.Failed
     val active = state == VpnState.Connected || state == VpnState.Connecting || failed?.blocking == true
 
     fun check(text: String) = runCatching {
-        XrayConfigBuilder.build(XrayConfigBuilder.extractOutbound(text), XrayVpnService.MTU)
+        Node.params(Node.extractOutbound(text), XrayVpnService.MTU)
     }
 
     fun connect() {
@@ -90,7 +90,10 @@ fun MainScreen(
     }
 
     fun pasteNode() {
-        runCatching { SecurityPolicy.harden(NodeImporter.import(readClipboard()).outbound) }
+        runCatching {
+            NodeImporter.import(readClipboard()).outbound
+                .also { Node.params(it, XrayVpnService.MTU) }
+        }
             .onSuccess { saveConfig(it.toString(2)); clearClipboard() }
             .onFailure { message = "Import failed: ${it.message}" }
     }
@@ -158,7 +161,7 @@ fun MainScreen(
                     Text(summary, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = ::pasteNode) { Text("Paste from clipboard") }
-                        TextButton(onClick = { draft = config }) { Text("Edit") }
+                        TextButton(onClick = { draft = config; draftError = null }) { Text("Edit") }
                     }
                 }
             }
@@ -172,7 +175,9 @@ fun MainScreen(
             text = {
                 OutlinedTextField(
                     value = text,
-                    onValueChange = { draft = it },
+                    onValueChange = { draft = it; draftError = null },
+                    isError = draftError != null,
+                    supportingText = draftError?.let { error -> { Text(error) } },
                     keyboardOptions = KeyboardOptions(
                         autoCorrectEnabled = false,
                         keyboardType = KeyboardType.Password
@@ -184,7 +189,8 @@ fun MainScreen(
                 TextButton(onClick = {
                     check(text)
                         .onSuccess { saveConfig(text); draft = null }
-                        .onFailure { message = it.message; draft = null }
+                        // The dialog stays open, so a typo does not cost the whole edit.
+                        .onFailure { draftError = it.message }
                 }) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { draft = null }) { Text("Cancel") } }
@@ -237,7 +243,7 @@ fun MainScreen(
 private fun nodeSummary(config: String): String {
     if (config.isBlank()) return "No node"
     return runCatching {
-        val outbound = XrayConfigBuilder.extractOutbound(config)
+        val outbound = Node.extractOutbound(config)
         val settings = outbound.optJSONObject("settings")
         val address = settings?.optString("address").orEmpty()
         val server = if (address.isEmpty()) "" else " · $address:${settings?.optInt("port")}"
